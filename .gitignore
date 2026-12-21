@@ -1,0 +1,19 @@
+# build output (attach AnimSheet.exe to a GitHub Release instead)
+*.exe
+*.pdb
+build.log
+obj/
+bin/
+
+# optional tools placed next to the exe
+ffmpeg.txt
+
+# engine logos are trademarks of their owners — keep them local
+Icons/*.png
+
+# Windows / editors
+Thumbs.db
+Desktop.ini
+.vs/
+.vscode/
+*.user
