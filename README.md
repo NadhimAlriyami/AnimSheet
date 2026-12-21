@@ -4,7 +4,7 @@
 <p align="center">Sprite-sheet and animation packer for Windows — Unity, Godot, Unreal, Phaser, PixiJS, GameMaker, cocos2d-x, libGDX, Spine and 20+ more.<br>
 Designed by <b>Nadhim Al.riyami</b></p>
 
-<!-- Add a screenshot: docs/screenshot.png -->
+<p align="center"><img src="docs/screenshot.png" alt="AnimSheet screenshot"></p>
 
 Drop folders, images, GIFs or videos on the window, check the atlas and the animation preview, press **Publish**.
 Press **?** (F1) in the app for the full feature guide.
