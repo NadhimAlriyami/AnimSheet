@@ -38,6 +38,10 @@ Press **?** (F1) in the app for the full feature guide.
 
 **Texture output** — PNG-32, PNG-8, PVR, PVR.gz, PVR.ccz, JPG, BMP, TGA, TIFF, WebP, KTX, DDS (uncompressed / BC1 / BC3); pixel formats RGBA8888 → ALPHA_INTENSITY with dithering; transparency handling (keep, clear, alpha bleeding, premultiply, discard).
 
+## Blender bridge
+
+`Blender/animsheet_bridge.py` is a Blender add-on (3.6+). It renders a character's actions from the scene camera in 1, 4 or 8 directions, with optional normal-map, mask and shadow passes, then packs and publishes them for Unity through AnimSheet (sheet, `.meta`, `.anim`, Animator Controller, colliders, normal maps). Install it from Edit → Preferences → Add-ons → Install; the panel is in the 3D View sidebar → AnimSheet.
+
 ## Command line
 
 Other apps and scripts can drive AnimSheet without opening the window:

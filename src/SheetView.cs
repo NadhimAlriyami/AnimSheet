@@ -47,6 +47,7 @@ namespace AnimSheet
         Point down, startOff;
         static readonly Brush Bg = Frozen(new SolidColorBrush(Color.FromRgb(0x14, 0x14, 0x16)));
         public static readonly Brush Checker = MakeChecker();
+        static readonly Pen PhysPen = FrozenPen(Color.FromArgb(220, 0x5E, 0xE0, 0x7A), 1.2);
         static readonly Pen Outline = FrozenPen(Color.FromArgb(110, 0x60, 0xCD, 0xFF), 1);
         static readonly Pen SelPen = FrozenPen(Color.FromRgb(0xE8, 0xB9, 0x4A), 2);
         static readonly Pen Frame = FrozenPen(Color.FromRgb(0x50, 0x50, 0x58), 1);
@@ -137,7 +138,21 @@ namespace AnimSheet
             dc.DrawRectangle(null, Frame, new Rect(r.X - 0.5, r.Y - 0.5, r.Width + 1, r.Height + 1));
             if (ShowOutlines)
                 foreach (SpriteItem it in Page.Items)
-                    if (it.AliasOf == null) dc.DrawRectangle(null, Outline, Box(it));
+                    if (it.AliasOf == null)
+                    {
+                        dc.DrawRectangle(null, Outline, Box(it));
+                        if (it.Physics != null && !it.Rot)
+                            foreach (double[] pth in it.Physics)
+                            {
+                                StreamGeometry g = new StreamGeometry();
+                                using (StreamGeometryContext c = g.Open())
+                                {
+                                    c.BeginFigure(new Point(ox + (it.X + pth[0]) * zoom, oy + (it.Y + pth[1]) * zoom), false, true);
+                                    for (int i = 2; i < pth.Length; i += 2) c.LineTo(new Point(ox + (it.X + pth[i]) * zoom, oy + (it.Y + pth[i + 1]) * zoom), true, false);
+                                }
+                                g.Freeze(); dc.DrawGeometry(null, PhysPen, g);
+                            }
+                    }
             if (Selected != null && Selected.Placed && Page.Items.Contains(Selected))
             {
                 Rect sb = Box(Selected);

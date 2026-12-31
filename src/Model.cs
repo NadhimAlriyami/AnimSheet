@@ -30,7 +30,7 @@ namespace AnimSheet
         public bool ExportMeta = true, ExportJson = false, ExportAnim = false, PackNormals = true;
         public int AnimFps = 12;
         public bool AutoPublish = false;
-        public int Layout = 0, Order = 0, GridCols = 0;
+        public int Layout = 0, Order = 0, GridCols = 0, GridRows = 0;   // Order 5 = manual; GridRows 0 = as many as fit
         public bool AllowRotation = false, PingPong = false;
         public int ClipMode = 0;              // 0 sub-folders become clips (else names), 1 names only
         public bool ExportController = true;
@@ -41,6 +41,10 @@ namespace AnimSheet
         public int CrunchQuality = 50;
         public int OutlineMode = 0, OutlineVerts = 8;   // 0 Unity default, 1 convex outline written into the .meta
         public bool OutlinePhysics = true;
+        // physics shape (Unity PolygonCollider2D): 0 Unity default, 1 same as the convex sprite outline, 2 tight outline
+        public int PhysMode = 1, PhysAlpha = 32, PhysMinArea = 16;
+        public double PhysTol = 1.5;
+        public bool PhysHoles = true;
         public bool ChromaKey = false;
         public int KeyColor = 0xFF00FF, KeyTolerance = 24, KeySpill = 15;   // tolerance / spill in %
         public bool AnimLoop = true;
@@ -118,6 +122,7 @@ namespace AnimSheet
         // packing result
         public int PW, PH, Page, X, Y;
         public bool Placed, Rot;
+        public List<double[]> Physics;        // collider paths (x,y pairs) in trimmed-rect pixels, y down
         public double[] Outline;              // convex outline (x,y pairs) in trimmed-rect pixels, y down
         public int SW { get { return Rot ? TH : TW; } }   // size on the sheet
         public int SH { get { return Rot ? TW : TH; } }
@@ -192,6 +197,8 @@ namespace AnimSheet
         public Settings S = new Settings();
         public List<string> Folders = new List<string>(), Files = new List<string>();
         public HashSet<string> Excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Sprite paths in the order set by hand (Order = Manual). Sprites not listed follow, folder then name.</summary>
+        public List<string> ManualOrder = new List<string>();
         public ObservableCollection<SpriteItem> Sprites = new ObservableCollection<SpriteItem>();
         public string FilePath;
         Dictionary<string, Dictionary<string, object>> pending = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
@@ -303,6 +310,19 @@ namespace AnimSheet
                 paths.Sort(delegate(string a, string b) { int c = t[a].CompareTo(t[b]); return c != 0 ? c : Natural(a, b); });
             }
             else if (S.Order == 1) paths.Sort(delegate(string a, string b) { return Natural(b, a); });
+            else if (S.Order == 5)
+            {   // manual: hand-set order first, then new sprites folder by folder
+                Dictionary<string, int> at = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < ManualOrder.Count; i++) if (!at.ContainsKey(ManualOrder[i])) at[ManualOrder[i]] = i;
+                List<string> known = paths.FindAll(delegate(string x) { return at.ContainsKey(x); }), rest = paths.FindAll(delegate(string x) { return !at.ContainsKey(x); });
+                known.Sort(delegate(string a, string b) { return at[a].CompareTo(at[b]); });
+                rest.Sort(delegate(string a, string b)
+                {
+                    int c = Natural(System.IO.Path.GetDirectoryName(a), System.IO.Path.GetDirectoryName(b));
+                    return c != 0 ? c : Natural(System.IO.Path.GetFileName(a), System.IO.Path.GetFileName(b));
+                });
+                paths.Clear(); paths.AddRange(known); paths.AddRange(rest);
+            }
             else if (S.Order == 4)
                 paths.Sort(delegate(string a, string b)
                 {
@@ -376,7 +396,7 @@ namespace AnimSheet
             Dictionary<string, object> root = new Dictionary<string, object>();
             root["app"] = "AnimSheet"; root["version"] = 1;
             root["settings"] = S.ToDict();
-            root["folders"] = Folders; root["files"] = Files; root["excluded"] = new List<string>(Excluded);
+            root["folders"] = Folders; root["files"] = Files; root["excluded"] = new List<string>(Excluded); root["manual_order"] = ManualOrder;
             Dictionary<string, object> ov = new Dictionary<string, object>();
             foreach (SpriteItem s in Sprites)
             {
@@ -416,6 +436,7 @@ namespace AnimSheet
             if (root.TryGetValue("folders", out v)) foreach (object o in (System.Collections.IEnumerable)v) p.Folders.Add(Convert.ToString(o));
             if (root.TryGetValue("files", out v)) foreach (object o in (System.Collections.IEnumerable)v) p.Files.Add(Convert.ToString(o));
             if (root.TryGetValue("excluded", out v)) foreach (object o in (System.Collections.IEnumerable)v) p.Excluded.Add(Convert.ToString(o));
+            if (root.TryGetValue("manual_order", out v) && v is System.Collections.IEnumerable) foreach (object o in (System.Collections.IEnumerable)v) p.ManualOrder.Add(Convert.ToString(o));
             if (root.TryGetValue("sprites", out v) && v is Dictionary<string, object>)
                 foreach (KeyValuePair<string, object> kv in (Dictionary<string, object>)v)
                     if (kv.Value is Dictionary<string, object>) p.pending[kv.Key] = (Dictionary<string, object>)kv.Value;

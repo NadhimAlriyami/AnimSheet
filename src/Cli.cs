@@ -17,7 +17,7 @@ namespace AnimSheet
         static readonly string[] Commands = { "--build", "-b", "--pack", "--slice", "--help", "-h", "/?", "--version" };
         // options that take a value; everything else starting with -- is a switch
         static readonly HashSet<string> WithValue = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-            "out", "name", "profile", "engine", "texture", "pixel", "transparency", "quality", "layout", "max", "size", "padding", "extrude", "border", "scale", "fps", "order", "columns", "png", "colors", "ppu", "pivot", "filter",
+            "out", "grid-rows", "pivot-x", "pivot-y", "once", "project", "physics", "physics-detail", "physics-alpha", "normal-suffix", "name", "profile", "engine", "texture", "pixel", "transparency", "quality", "layout", "max", "size", "padding", "extrude", "border", "scale", "fps", "order", "columns", "png", "colors", "ppu", "pivot", "filter",
             "mode", "cols", "rows", "cell", "offset-x", "offset-y", "spacing-x", "spacing-y", "alpha", "min-size", "merge", "key", "key-tolerance", "anchor",
             "pattern", "start", "digits", "row-names", "resize" };
 
@@ -141,6 +141,7 @@ namespace AnimSheet
             if (o.TryGetValue("engine", out v) && v.Length > 0) { int e = EngineId(v); if (e < 0) throw new InvalidOperationException("unknown engine: " + v + " (unity, godot, phaser, pixi, gamemaker, cocos, libgdx, spine, sheet, json, json-array, xml)"); MainWindow.ProfileTo(s, e, p.Sprites.Count); }
             if (o.TryGetValue("layout", out v)) s.Layout = v.ToLowerInvariant().StartsWith("grid") ? 1 : 0;
             if (o.TryGetValue("columns", out v)) s.GridCols = v.ToLowerInvariant() == "auto" ? 0 : Int(v, 0);
+            if (o.TryGetValue("grid-rows", out v)) s.GridRows = v.ToLowerInvariant() == "auto" ? 0 : Int(v, 0);
             if (o.TryGetValue("max", out v)) s.MaxSize = v.ToLowerInvariant() == "auto" ? 0 : Int(v, 0);
             if (o.TryGetValue("size", out v)) { v = v.ToLowerInvariant(); s.SizeMode = v.StartsWith("any") ? 1 : v.StartsWith("mult") || v == "4" ? 2 : 0; }
             if (o.ContainsKey("square")) s.ForceSquare = true;
@@ -182,7 +183,29 @@ namespace AnimSheet
                 s.AlphaMode = t; s.AlphaBleed = t == 2; s.Premultiply = t == 3;
             }
             if (o.TryGetValue("quality", out v)) s.JpgQuality = Int(v, s.JpgQuality);
+            if (o.ContainsKey("pivot-x") || o.ContainsKey("pivot-y"))
+            {
+                s.Pivot = 9;
+                if (o.TryGetValue("pivot-x", out v)) s.PivotX = Dbl(v, 0.5);
+                if (o.TryGetValue("pivot-y", out v)) s.PivotY = Dbl(v, 0);
+            }
+            if (o.TryGetValue("physics", out v)) { v = v.ToLowerInvariant(); s.PhysMode = v.StartsWith("tight") ? 2 : v.StartsWith("convex") || v.StartsWith("outline") ? 1 : 0; }
+            if (o.TryGetValue("physics-detail", out v)) s.PhysTol = Dbl(v, s.PhysTol);
+            if (o.TryGetValue("physics-alpha", out v)) s.PhysAlpha = Int(v, s.PhysAlpha);
+            if (o.ContainsKey("no-normals")) s.PackNormals = false;
+            if (o.TryGetValue("normal-suffix", out v) && v.Length > 0) { s.NormalSuffix = v; s.PackNormals = true; }
             if (o.ContainsKey("dxt1")) s.DdsMode = 1; if (o.ContainsKey("dxt5")) s.DdsMode = 2;
+            if (o.TryGetValue("once", out v) && v.Length > 0)
+                foreach (string cn in v.Split(','))
+                {
+                    string k = cn.Trim(); if (k.Length == 0) continue;
+                    ClipCfg cc; if (!p.Clips.TryGetValue(k, out cc)) { cc = new ClipCfg(); p.Clips[k] = cc; }
+                    cc.Loop = false;
+                }
+            if (o.TryGetValue("project", out v) && v.Length > 0)
+            {
+                string pf = Path.GetFullPath(v); Directory.CreateDirectory(Path.GetDirectoryName(pf)); p.Save(pf); Say("  project saved: " + pf);
+            }
             if (o.ContainsKey("save-project"))
             {
                 string pf = Path.Combine(s.OutputDir, s.SheetName + ".animsheet");
@@ -257,7 +280,7 @@ Exit code: 0 = OK, 1 = failed, 2 = nothing to do / wrong usage. Add --json for o
       Pack straight from folders (each sub-folder = a clip) and publish.
       --engine unity|godot|unreal|phaser|pixi|gamemaker|cocos2d-x|cocos-creator|libgdx|spine|solar2d|monogame|haxeflixel|starling|love|css|… (see the engine list)   (applies its best settings)
       --name <sheet name>         --profile <engine>|""My saved profile""   (recommended settings, sets the engine)
-      --layout packed|grid        --columns auto|N        --order name|reversed|modified|created|folder
+      --layout packed|grid        --columns auto|N  --grid-rows auto|N        --order name|reversed|modified|created|folder
       --max auto|256…16384        --size pow2|any|mult4   --square    --per-folder    --one-sheet
       --padding N  --extrude N  --border N   --scale 0.5   --resize point|bilinear|mitchell|lanczos
       --no-trim  --rotate   --fps N  --pingpong  --no-loop  --pivot bottom|center|…  --ppu N
@@ -265,7 +288,10 @@ Exit code: 0 = OK, 1 = failed, 2 = nothing to do / wrong usage. Add --json for o
       --texture png|png8|pvr|pvr.gz|pvr.ccz|jpg|bmp|tga|tiff|webp|ktx|dds  [--dxt1|--dxt5]  --quality N
       --pixel RGBA8888|RGBA4444|RGBA5551|BGRA8888|RGB888|RGB565|ALPHA|ALPHA_INTENSITY
       --transparency keep|clear|bleed|premultiply|discard
-      --png standard|smaller|palette  --colors N  --crunch   --save-project  (writes a .animsheet next to the output)
+      --pivot-x 0..1 --pivot-y 0..1 (custom pivot, y up)   --physics none|convex|tight  --physics-detail PX  --physics-alpha N
+      --no-normals | --normal-suffix _n   (normal-map companions name_n.png)
+      --png standard|smaller|palette  --colors N  --crunch   --save-project  (writes a .animsheet next to the output)   --project <file.animsheet>  (saves it there instead)
+      --once Death,Hit   (clips that play once instead of looping)
 
   AnimSheet.exe --slice <sheet.png ...> [--out <folder>] [options]
       Cut sheets back into frames (the opposite of packing). Without --out: <sheet>_frames next to each sheet.

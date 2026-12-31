@@ -267,6 +267,19 @@ namespace AnimSheet
         }
 
         /// <summary>Unity sprite outline: points relative to the sprite rect centre, y up.</summary>
+        static string PathsYaml(SpriteItem it, List<double[]> paths)
+        {
+            if (paths == null || paths.Count == 0 || it.Rot) return " []\n";
+            StringBuilder o = new StringBuilder("\n");
+            foreach (double[] pth in paths)
+                for (int i = 0; i < pth.Length; i += 2)
+                {
+                    double x = pth[i] - it.TW / 2.0, y = it.TH / 2.0 - pth[i + 1];
+                    o.Append(i == 0 ? "      - - " : "        - ").Append("{x: ").Append(F(x)).Append(", y: ").Append(F(y)).Append("}\n");
+                }
+            return o.ToString();
+        }
+
         static string OutlineYaml(SpriteItem it)
         {
             if (it.Outline == null || it.Outline.Length < 6 || it.Rot) return " []\n";
@@ -298,7 +311,7 @@ namespace AnimSheet
                 b.Append("      border: {x: ").Append((int)Math.Round(it.BL * kx)).Append(", y: ").Append((int)Math.Round(it.BB * ky))
                  .Append(", z: ").Append((int)Math.Round(it.BR * kx)).Append(", w: ").Append((int)Math.Round(it.BT * ky)).Append("}\n");
                 string ol = OutlineYaml(it);
-                b.Append("      customData: \n      outline:").Append(ol).Append("      physicsShape:").Append(s.OutlinePhysics && it.Outline != null ? ol : " []\n").Append("      tessellationDetail: -1\n      bones: []\n      spriteID: ").Append(SpriteId(it.Name))
+                b.Append("      customData: \n      outline:").Append(ol).Append("      physicsShape:").Append(PathsYaml(it, it.Physics)).Append("      tessellationDetail: -1\n      bones: []\n      spriteID: ").Append(SpriteId(it.Name))
                  .Append("\n      internalID: ").Append(InternalId(it.Name)).Append("\n      vertices: []\n      indices: \n      edges: []\n      weights: []\n");
             }
             b.Append("    outline: []\n    customData: \n    physicsShape: []\n    bones: []\n    spriteID: \n    internalID: 0\n    vertices: []\n    indices: \n    edges: []\n    weights: []\n");

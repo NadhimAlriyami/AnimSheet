@@ -264,10 +264,13 @@ namespace AnimSheet
             if (cw > lim || ch > lim) { r.Error = "A frame (" + cw + "×" + ch + ") does not fit in a " + s.MaxSize + " sheet. Raise Max size or lower Scale."; return; }
             int n = items.Count;
             int maxCols = Math.Max(1, (lim + pad) / (cw + pad)), maxRows = Math.Max(1, (lim + pad) / (ch + pad));
-            int cols = s.GridCols > 0 ? Math.Max(1, Math.Min(Math.Min(s.GridCols, maxCols), n)) : BestCols(n, cw, ch, pad, bp, maxCols, maxRows, s);
-            int perPage = cols * maxRows;
+            int rowsMax = s.GridRows > 0 ? Math.Min(s.GridRows, maxRows) : maxRows;
+            int cols = s.GridCols > 0 ? Math.Max(1, Math.Min(Math.Min(s.GridCols, maxCols), n))
+                     : s.GridRows > 0 ? Math.Max(1, Math.Min(maxCols, (n + rowsMax - 1) / rowsMax))
+                     : BestCols(n, cw, ch, pad, bp, maxCols, maxRows, s);
+            int perPage = cols * rowsMax;
             GridHint(n, cw, ch, pad, bp, cols, s, r);
-            if (!s.Multipack && n > perPage) { r.Error = n + " frames do not fit in one " + s.MaxSize + " sheet with " + cols + " columns. Raise Max size, lower Scale or turn on Multipack."; return; }
+            if (!s.Multipack && n > perPage) { r.Error = n + " frames do not fit in one " + s.MaxSize + " sheet with " + cols + " columns" + (s.GridRows > 0 ? " × " + rowsMax + " rows" : "") + ". Raise Max size or the row count, lower Scale or turn on Multipack."; return; }
             for (int start = 0; start < n; start += perPage)
             {
                 int count = Math.Min(perPage, n - start), rows = (count + cols - 1) / cols;
@@ -394,8 +397,16 @@ namespace AnimSheet
 
         static void PrepOutline(SpriteItem sp, Settings s)
         {
-            if (s.OutlineMode != 1 || sp.Px == null) { sp.Outline = null; return; }
-            sp.Outline = Hull.Convex(sp.Px, sp.W, sp.TX, sp.TY, sp.TW, sp.TH, s.AlphaThreshold, Math.Max(3, s.OutlineVerts));
+            sp.Outline = null; sp.Physics = null;
+            if (sp.Px == null) return;
+            if (s.OutlineMode == 1) sp.Outline = Hull.Convex(sp.Px, sp.W, sp.TX, sp.TY, sp.TW, sp.TH, s.AlphaThreshold, Math.Max(3, s.OutlineVerts));
+            if (s.Engine != 0) return;
+            if (s.PhysMode == 2) sp.Physics = Collider.Tight(sp.Px, sp.W, sp.TX, sp.TY, sp.TW, sp.TH, s.PhysAlpha, s.PhysTol, s.PhysMinArea, s.PhysHoles);
+            else if (s.PhysMode == 1)
+            {
+                double[] c = sp.Outline ?? Hull.Convex(sp.Px, sp.W, sp.TX, sp.TY, sp.TW, sp.TH, s.AlphaThreshold, Math.Max(3, s.OutlineVerts));
+                if (c != null) sp.Physics = new List<double[]> { c };
+            }
         }
 
         /// <summary>Bakes the reversed frames of every animation into the sequence: 1..N, then N-1..2, numbered on from N.</summary>

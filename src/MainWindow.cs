@@ -100,7 +100,7 @@ namespace AnimSheet
         static readonly string[] BgNames = { "Checker", "Magenta", "Dark navy", "Light grey", "Black", "White" };
         static readonly Color[] BgColors = { Colors.Transparent, Color.FromRgb(0xFF, 0x00, 0xFF), Color.FromRgb(0x1B, 0x22, 0x33), Color.FromRgb(0xC8, 0xC8, 0xC8), Colors.Black, Colors.White };
         List<Border> sheetSwatches = new List<Border>();
-        Grid mainArea; SliceView sliceView = new SliceView();
+        Grid mainArea; SliceView sliceView = new SliceView(); StitchView stitchView = new StitchView();
         List<Button> modeBtns = new List<Button>();
         TextBlock stSprites = new TextBlock(), stSheet = new TextBlock(), stFill = new TextBlock(), stTime = new TextBlock(), stExports = new TextBlock(), stCli = new TextBlock();
         Button zoomBtn, tlLoop; Border timelinePanel; TextBlock tlTitle, tlFrame = new TextBlock(); NumBox tlFps;
@@ -110,6 +110,8 @@ namespace AnimSheet
         int listFilter;
         TextBlock animInfo = new TextBlock();
         List<SpriteItem> animFrames;
+        List<string> animFrameKeys;   // clip of each preview frame (play across clips)
+        int playScope;                // 0 this clip, 1 selected clips, 2 all clips
         int animIndex; bool animPlaying = true;
         Button playBtn;
 
@@ -135,6 +137,7 @@ namespace AnimSheet
                 string[] f = e.Data.GetData(DataFormats.FileDrop) as string[];
                 if (f == null) return;
                 // on the Slice Sheet tab, a dropped image is the sheet to cut
+                if (stitchView.Visibility == Visibility.Visible) { stitchView.AddFiles(f); return; }
                 if (sliceView.Visibility == Visibility.Visible && f.Length >= 1 && File.Exists(f[0]) && Project.IsImage(f[0])) { sliceView.Load(f[0]); return; }
                 AddPaths(f);
             };
@@ -204,9 +207,9 @@ namespace AnimSheet
             Border modes = new Border(); modes.CornerRadius = new CornerRadius(7); modes.Padding = new Thickness(3); modes.SetResourceReference(Border.BackgroundProperty, "Panel");
             Grid.SetColumn(modes, 1);
             StackPanel mp = new StackPanel(); mp.Orientation = Orientation.Horizontal;
-            string[] mn = { "Atlas View", "Cleanup & Prep", "Animation & Events", "Slice Sheet" }; string[] mg = { "\uF0E2", "\uE771", "\uE916", "\uE8C6" };
-            string[] mt = { "Sheet layout and packing settings", "Chroma key, trimming, extrude and padding", "Timeline, frame holds and Unity animation events", "The opposite of packing: cut a sprite sheet back into frame files (from its .meta / JSON, a grid or auto-detect)" };
-            for (int i = 0; i < 4; i++) { int k = i; Button b = U.Tool(mg[i], mn[i], mt[i], delegate { SetMode(k); }); modeBtns.Add(b); mp.Children.Add(b); }
+            string[] mn = { "Atlas View", "Cleanup & Prep", "Animation & Events", "Slice Sheet", "Stitch Textures" }; string[] mg = { "\uF0E2", "\uE771", "\uE916", "\uE8C6", "\uE80A" };
+            string[] mt = { "Sheet layout and packing settings", "Chroma key, trimming, extrude and padding", "Timeline, frame holds and Unity animation events", "The opposite of packing: cut a sprite sheet back into frame files (from its .meta / JSON, a grid or auto-detect)" , "Join texture pieces (tiles, overlapping parts) into one big texture with invisible joins — up to 20k and beyond" };
+            for (int i = 0; i < 5; i++) { int k = i; Button b = U.Tool(mg[i], mn[i], mt[i], delegate { SetMode(k); }); modeBtns.Add(b); mp.Children.Add(b); }
             modes.Child = mp; bar.Children.Add(modes);
 
             StackPanel right = new StackPanel(); right.Orientation = Orientation.Horizontal; right.HorizontalAlignment = HorizontalAlignment.Right; Grid.SetColumn(right, 2);
@@ -248,6 +251,8 @@ namespace AnimSheet
             // ---- main area
             Grid main = new Grid(); Grid.SetRow(main, 1); mainArea = main;
             Grid.SetRow(sliceView, 1); sliceView.Visibility = Visibility.Collapsed; root.Children.Add(sliceView);
+            Grid.SetRow(stitchView, 1); stitchView.Visibility = Visibility.Collapsed; root.Children.Add(stitchView);
+            stitchView.Status += delegate(string m) { SetStatus(m); };
             sliceView.Done += delegate(string[] dirs) { SetMode(0); AddPaths(dirs); SetStatus("Frames sliced into " + dirs[0] + (dirs.Length > 1 ? " and " + (dirs.Length - 1) + " more" : "") + " and added to the project"); };
             main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(290), MinWidth = 220 });
             main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
@@ -296,15 +301,16 @@ namespace AnimSheet
 
         void SetMode(int k)
         {
-            bool slice = k == 3;
-            mainArea.Visibility = slice ? Visibility.Collapsed : Visibility.Visible;
+            bool slice = k == 3, stitch = k == 4;
+            mainArea.Visibility = slice || stitch ? Visibility.Collapsed : Visibility.Visible;
             sliceView.Visibility = slice ? Visibility.Visible : Visibility.Collapsed;
+            stitchView.Visibility = stitch ? Visibility.Visible : Visibility.Collapsed;
             for (int i = 0; i < modeBtns.Count; i++)
             {
                 if (i == k) { modeBtns[i].Background = (Brush)FindResource("Accent"); modeBtns[i].Foreground = Brushes.Black; }
                 else { modeBtns[i].Background = Brushes.Transparent; modeBtns[i].Foreground = (Brush)FindResource("Text"); }
             }
-            if (slice) return;
+            if (slice || stitch) return;
             if (k == 0) ShowTab(3);
             else if (k == 1) { ShowTab(0); if (cleanupHeader != null) cleanupHeader.BringIntoView(); }
             else { ShowTimeline(true); ShowTab(1); }
@@ -368,6 +374,39 @@ namespace AnimSheet
             list.SelectionChanged += delegate { OnSelection(); };
             list.ContextMenuOpening += delegate(object s, ContextMenuEventArgs e) { list.ContextMenu = SpriteMenu(); if (list.ContextMenu == null) e.Handled = true; };
             list.MouseDoubleClick += delegate { SpriteItem it = list.SelectedItem as SpriteItem; if (it != null) ShowInFolder(it.Path); };
+            // manual order: drag selected sprites onto another sprite in the list
+            Point dragStart = new Point(); bool dragArmed = false;
+            list.PreviewMouseLeftButtonDown += delegate(object o, MouseButtonEventArgs e) { dragStart = e.GetPosition(list); dragArmed = ItemAt(e.OriginalSource) != null; };
+            list.PreviewMouseMove += delegate(object o, MouseEventArgs e)
+            {
+                if (!dragArmed || e.LeftButton != MouseButtonState.Pressed) return;
+                Vector dv = e.GetPosition(list) - dragStart;
+                if (Math.Abs(dv.Y) < SystemParameters.MinimumVerticalDragDistance * 2) return;
+                dragArmed = false;
+                List<SpriteItem> sel = SelectedSprites(); if (sel.Count == 0) return;
+                DragDrop.DoDragDrop(list, new DataObject("AnimSheetSprites", sel), DragDropEffects.Move);
+            };
+            list.AllowDrop = true;
+            list.DragOver += delegate(object o, DragEventArgs e)
+            {
+                if (!e.Data.GetDataPresent("AnimSheetSprites")) return;
+                e.Effects = DragDropEffects.Move; e.Handled = true;
+            };
+            list.Drop += delegate(object o, DragEventArgs e)
+            {
+                if (!e.Data.GetDataPresent("AnimSheetSprites")) return;
+                e.Handled = true;
+                List<SpriteItem> moving = e.Data.GetData("AnimSheetSprites") as List<SpriteItem>;
+                SpriteItem target = ItemAt(e.OriginalSource);
+                if (moving == null || moving.Count == 0 || moving.Contains(target)) return;
+                bool after = false;
+                if (target != null)
+                {
+                    ListBoxItem lbi = list.ItemContainerGenerator.ContainerFromItem(target) as ListBoxItem;
+                    if (lbi != null) after = e.GetPosition(lbi).Y > lbi.ActualHeight / 2;
+                }
+                MoveSprites(moving, target, after, 0);
+            };
             d.Children.Add(list);
             return d;
         }
@@ -488,11 +527,16 @@ namespace AnimSheet
             tlFrame.Margin = new Thickness(12, 0, 10, 0); tlFrame.VerticalAlignment = VerticalAlignment.Center; cl.Children.Add(tlFrame);
             tlFps = new NumBox(12, 1, 120, true, delegate(double v)
             {
-                if (animKey != null) P.Clip(animKey).Fps = (int)v; else P.S.AnimFps = (int)v;
+                if (animFrameKeys != null) foreach (string k in new HashSet<string>(animFrameKeys)) P.Clip(k).Fps = (int)v;   // playing across clips: same speed for all of them
+                else if (animKey != null) P.Clip(animKey).Fps = (int)v; else P.S.AnimFps = (int)v;
                 MarkDirty(); UpdateClipInfo(); UpdateAnimTimer(); StepAnim(0); LoadClipPanel();
             });
-            tlFps.Width = 66; tlFps.ToolTip = "Frames per second of this clip"; cl.Children.Add(tlFps);
+            tlFps.Width = 66; tlFps.ToolTip = "Frames per second of this clip (when playing several clips: all of them)"; cl.Children.Add(tlFps);
             TextBlock fl = new TextBlock(); fl.Text = "FPS"; fl.Margin = new Thickness(6, 0, 0, 0); fl.VerticalAlignment = VerticalAlignment.Center; fl.SetResourceReference(TextBlock.ForegroundProperty, "Dim"); cl.Children.Add(fl);
+            ComboBox scope = U.Combo(new[] { "This clip", "Selected clips", "All clips" }, playScope, delegate(int i) { playScope = i; LoadAnim(); });
+            scope.Width = 130; scope.Margin = new Thickness(14, 0, 0, 0);
+            scope.ToolTip = "Play: only this clip, every clip you selected sprites from (Ctrl-click in the list), or every clip one after another — e.g. all direction folders, preview only";
+            cl.Children.Add(scope);
             ctl.Children.Add(cl);
             StackPanel cr = new StackPanel(); cr.Orientation = Orientation.Horizontal; cr.HorizontalAlignment = HorizontalAlignment.Right;
             CheckBox onion = Switch("Onion Skin", false, delegate(bool v) { animView.Onion = v; animView.InvalidateVisual(); }, "Shows the previous and next frame at 25% in the animation preview");
@@ -526,6 +570,7 @@ namespace AnimSheet
             playBtn = U.Tool("", null, "Play / pause (Space)", delegate { animPlaying = !animPlaying; UpdatePlay(); });
             acb.Children.Add(playBtn);
             acb.Children.Add(U.Tool("", null, "Next frame", delegate { animPlaying = false; UpdatePlay(); StepAnim(1); }));
+            acb.Children.Add(U.Tool("\uE740", null, "Big preview (90% of the screen) — Esc or double-click closes", delegate { BigPreview(); }));
             ac.Children.Add(acb);
             animInfo.VerticalAlignment = VerticalAlignment.Center; animInfo.TextTrimming = TextTrimming.CharacterEllipsis; animInfo.FontSize = 12;
             animInfo.SetResourceReference(TextBlock.ForegroundProperty, "Dim");
@@ -761,19 +806,38 @@ namespace AnimSheet
             cur = tabSheet;
             add(U.Header("Layout & order"));
             NumBox colsBox = new NumBox(s.GridCols > 0 ? s.GridCols : 5, 1, 1024, true, delegate(double v) { if (P.S.GridCols > 0) { P.S.GridCols = (int)v; Changed(false); } });
-            colsBox.IsEnabled = s.GridCols > 0; colsBox.Margin = new Thickness(4, 0, 0, 0); colsBox.Width = 80;
-            ComboBox colsMode = U.Combo(new[] { "Auto (best fit)", "Custom" }, s.GridCols > 0 ? 1 : 0, delegate(int i)
+            NumBox rowsBox = new NumBox(s.GridRows > 0 ? s.GridRows : 4, 1, 1024, true, delegate(double v) { if (P.S.GridRows > 0) { P.S.GridRows = (int)v; Changed(false); } });
+            colsBox.Width = rowsBox.Width = 72; colsBox.ToolTip = "Columns"; rowsBox.ToolTip = "Rows";
+            TextBlock xs = new TextBlock(); xs.Text = "×"; xs.Margin = new Thickness(4, 0, 4, 0); xs.VerticalAlignment = VerticalAlignment.Center;
+            StackPanel crp = new StackPanel(); crp.Orientation = Orientation.Horizontal; crp.Margin = new Thickness(4, 0, 0, 0);
+            crp.Children.Add(colsBox); crp.Children.Add(xs); crp.Children.Add(rowsBox);
+            int gm = s.GridCols > 0 && s.GridRows > 0 ? 3 : s.GridRows > 0 ? 2 : s.GridCols > 0 ? 1 : 0;
+            Action<int> gridVis = delegate(int m)
             {
-                P.S.GridCols = i == 0 ? 0 : (int)colsBox.Value; colsBox.IsEnabled = i == 1; Changed(false);
+                crp.Visibility = m == 0 ? Visibility.Collapsed : Visibility.Visible;
+                colsBox.Visibility = m == 1 || m == 3 ? Visibility.Visible : Visibility.Collapsed;
+                rowsBox.Visibility = m == 2 || m == 3 ? Visibility.Visible : Visibility.Collapsed;
+                xs.Visibility = m == 3 ? Visibility.Visible : Visibility.Collapsed;
+            };
+            gridVis(gm);
+            ComboBox colsMode = U.Combo(new[] { "Auto (best fit)", "Columns", "Rows", "Columns × Rows" }, gm, delegate(int i)
+            {
+                P.S.GridCols = i == 1 || i == 3 ? (int)colsBox.Value : 0;
+                P.S.GridRows = i == 2 || i == 3 ? (int)rowsBox.Value : 0;
+                gridVis(i); Changed(false);
             });
-            DockPanel colsDp = new DockPanel(); DockPanel.SetDock(colsBox, Dock.Right); colsDp.Children.Add(colsBox); colsDp.Children.Add(colsMode);
-            Grid colsRow = U.Row("Columns", colsDp, "Auto tries every column count and keeps the one giving the smallest final sheet for your Size setting (Power of 2 …); with Force square it finds the best square. Custom sets the number yourself.");
+            DockPanel colsDp = new DockPanel(); DockPanel.SetDock(crp, Dock.Right); colsDp.Children.Add(crp); colsDp.Children.Add(colsMode);
+            Grid colsRow = U.Row("Grid", colsDp, "Auto tries every column count and keeps the smallest final sheet (with Force square, the best square). Columns: fixed columns, rows follow. Rows: fixed rows, columns follow. Columns × Rows: a fixed grid — extra frames go to the next sheet with Multipack.");
             colsRow.Visibility = s.Layout == 1 ? Visibility.Visible : Visibility.Collapsed;
             add(U.Row("Layout", U.Combo(new[] { "Packed (smallest sheet)", "Grid (frames in order)" }, s.Layout, delegate(int i) { P.S.Layout = i; colsRow.Visibility = i == 1 ? Visibility.Visible : Visibility.Collapsed; Changed(false); }),
                 "Packed fits sprites as tightly as possible. Grid puts every frame in an equal cell, row by row in the order below (no trimming) — like a flipbook."));
             add(colsRow);
-            add(U.Row("Order", U.Combo(new[] { "Name (1, 2 … 10)", "Name, reversed", "Date modified", "Date created", "Folder, then name" }, s.Order, delegate(int i) { P.S.Order = i; Changed(true); }),
-                "Order of the sprite list, of the grid cells and of the sprites in the Unity .meta. Name order reads numbers as numbers, so frame_2 comes before frame_10. Folder, then name goes folder by folder (A → Z) and sorts the files by name inside each folder."));
+            add(U.Row("Order", U.Combo(new[] { "Name (1, 2 … 10)", "Name, reversed", "Date modified", "Date created", "Folder, then name", "Manual (drag in the list)" }, s.Order, delegate(int i)
+            {
+                if (i == 5 && P.ManualOrder.Count == 0) foreach (SpriteItem it in P.Sprites) P.ManualOrder.Add(it.Path);
+                P.S.Order = i; Changed(true);
+            }),
+                "Order of the sprite list, of the grid cells and of the sprites in the Unity .meta. Name order reads numbers as numbers, so frame_2 comes before frame_10. Folder, then name goes folder by folder (A → Z) and sorts the files by name inside each folder. Manual: drag sprites in the list, or Alt+↑ / Alt+↓ (right-click for top / bottom) — moving a sprite switches to Manual automatically."));
 
             add(U.Header("Sheet"));
             int[] sizes = { 0, 256, 512, 1024, 2048, 4096, 8192, 16384 };
@@ -969,11 +1033,24 @@ namespace AnimSheet
             add(U.Row("Filter mode", U.Combo(new[] { "Point (pixel art)", "Bilinear", "Trilinear" }, s.FilterMode, delegate(int i) { P.S.FilterMode = i; Changed(false); }), "Written into the Unity .meta"));
             add(U.Row("Mesh type", U.Combo(new[] { "Full rect", "Tight" }, s.MeshType, delegate(int i) { P.S.MeshType = i; Changed(false); }), "Tight follows the sprite shape (less overdraw). Full rect is needed for tiling / 9-slice draw modes."));
             Grid ovRow = U.Row("Max vertices", new NumBox(s.OutlineVerts, 4, 16, true, delegate(double v) { P.S.OutlineVerts = (int)v; Changed(false); }), "Fewer vertices = cheaper mesh, a little more transparent area");
-            CheckBox ophys = U.Check("Use it as the physics shape too", s.OutlinePhysics, delegate(bool v) { P.S.OutlinePhysics = v; Changed(false); }, "PolygonCollider2D created from the sprite uses the same outline");
-            ovRow.Visibility = ophys.Visibility = s.OutlineMode == 1 ? Visibility.Visible : Visibility.Collapsed;
-            add(U.Row("Sprite outline", U.Combo(new[] { "Unity default", "Convex, few vertices (less overdraw)" }, s.OutlineMode, delegate(int i) { P.S.OutlineMode = i; ovRow.Visibility = ophys.Visibility = i == 1 ? Visibility.Visible : Visibility.Collapsed; Changed(false); }),
+            ovRow.Visibility = s.OutlineMode == 1 ? Visibility.Visible : Visibility.Collapsed;
+            add(U.Row("Sprite outline", U.Combo(new[] { "Unity default", "Convex, few vertices (less overdraw)" }, s.OutlineMode, delegate(int i) { P.S.OutlineMode = i; ovRow.Visibility = i == 1 ? Visibility.Visible : Visibility.Collapsed; Changed(false); }),
                 "Convex writes a tight custom outline (it always contains every visible pixel and stays inside the sprite) into the .meta. With Mesh type Tight it cuts GPU overdraw on big UI / VFX sprites."));
-            add(ovRow); add(ophys);
+            add(ovRow);
+            // ---- collider (physics shape)
+            add(U.Header("Collider (physics shape)"));
+            StackPanel tightOpts = new StackPanel();
+            tightOpts.Children.Add(U.SliderRow("Detail", s.PhysTol, 0.25, 8, " px", delegate(double v) { P.S.PhysTol = Math.Round(v * 4) / 4; Changed(false); },
+                "Largest distance the collider may cut from the true edge. Lower = more vertices, closer fit."));
+            tightOpts.Children.Add(U.SliderRow("Alpha threshold", s.PhysAlpha, 0, 254, "", delegate(double v) { P.S.PhysAlpha = (int)v; Changed(false); }, "Pixels more transparent than this are not solid (soft glows / shadows stay out of the collider)"));
+            tightOpts.Children.Add(U.Row("Ignore pieces under", new NumBox(s.PhysMinArea, 0, 100000, true, delegate(double v) { P.S.PhysMinArea = (int)v; Changed(false); }), "Area in pixels — drops specks and tiny islands"));
+            tightOpts.Children.Add(U.Check("Keep holes", s.PhysHoles, delegate(bool v) { P.S.PhysHoles = v; Changed(false); }, "Rings, arches and gaps inside a shape stay open in the collider"));
+            tightOpts.Visibility = s.PhysMode == 2 ? Visibility.Visible : Visibility.Collapsed;
+            add(U.Row("Physics shape", U.Combo(new[] { "Unity default (made on import)", "Same as sprite outline (convex)", "Tight (follows the shape)" }, s.PhysMode, delegate(int i)
+            {
+                P.S.PhysMode = i; tightOpts.Visibility = i == 2 ? Visibility.Visible : Visibility.Collapsed; Changed(false);
+            }), "Written into the .meta as each sprite's Custom Physics Shape: add a PolygonCollider2D to a sprite and it uses this. Tight traces every visible piece and its holes along the pixels, then simplifies. Shown in green on the sheet when Outlines is on."));
+            add(tightOpts);
             Grid crq = U.Row("Crunch quality", new NumBox(s.CrunchQuality, 0, 100, true, delegate(double v) { P.S.CrunchQuality = (int)v; Changed(false); }), null);
             crq.Visibility = s.Crunch ? Visibility.Visible : Visibility.Collapsed;
             int[] uc = { 0, 3, 1, 2 };
@@ -1629,6 +1706,47 @@ namespace AnimSheet
 
         // ------------------------------------------------------------------ selection, inspector, animation
 
+        SpriteItem ItemAt(object source)
+        {
+            DependencyObject d = source as DependencyObject;
+            while (d != null && !(d is ListBoxItem)) d = d is Visual || d is System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+            ListBoxItem it = d as ListBoxItem;
+            return it == null ? null : it.DataContext as SpriteItem;
+        }
+
+        /// <summary>Manual order: moves sprites before / after a target, or by step (-1 up, +1 down, -2 top, +2 bottom). Switches Order to Manual.</summary>
+        void MoveSprites(List<SpriteItem> moving, SpriteItem target, bool after, int step)
+        {
+            if (moving.Count == 0) return;
+            if (P.S.Order != 5) { P.ManualOrder.Clear(); P.S.Order = 5; BuildSettings(); }
+            List<string> order = new List<string>();
+            foreach (SpriteItem it in P.Sprites) order.Add(it.Path);
+            HashSet<string> mv = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (SpriteItem it in moving) mv.Add(it.Path);
+            List<string> picked = order.FindAll(delegate(string x) { return mv.Contains(x); });
+            int first = order.FindIndex(delegate(string x) { return mv.Contains(x); });
+            int last = order.FindLastIndex(delegate(string x) { return mv.Contains(x); });
+            order.RemoveAll(delegate(string x) { return mv.Contains(x); });
+            int at;
+            if (target != null)
+            {
+                at = order.FindIndex(delegate(string x) { return string.Equals(x, target.Path, StringComparison.OrdinalIgnoreCase); });
+                if (at < 0) at = order.Count; else if (after) at++;
+            }
+            else if (step == -2) at = 0;
+            else if (step == 2) at = order.Count;
+            else if (step == -1) at = Math.Max(0, first - 1);
+            else if (step == 1) at = Math.Min(order.Count, last - picked.Count + 2);
+            else at = order.Count;
+            order.InsertRange(Math.Max(0, Math.Min(order.Count, at)), picked);
+            P.ManualOrder = order;
+            Changed(true);
+            list.SelectedItems.Clear();
+            foreach (SpriteItem it in P.Sprites) if (mv.Contains(it.Path)) list.SelectedItems.Add(it);
+            if (list.SelectedItem != null) list.ScrollIntoView(list.SelectedItem);
+            SetStatus("Order: Manual — moved " + picked.Count + " sprite" + (picked.Count == 1 ? "" : "s"));
+        }
+
         List<SpriteItem> SelectedSprites() { return list.SelectedItems.Cast<SpriteItem>().ToList(); }
 
         void OnSelection()
@@ -1700,9 +1818,34 @@ namespace AnimSheet
                 if (frames == null) frames = new List<SpriteItem> { it };
             }
             animBase = frames; animKey = key;
-            animFrames = frames == null ? null : new List<SpriteItem>(frames);
-            if (animFrames != null && P.S.PingPong && animFrames.Count > 2)
-                for (int k = animFrames.Count - 2; k >= 1; k--) animFrames.Add(animFrames[k]);
+            animFrameKeys = null;
+            List<string> keys = new List<string>(groups.Keys); keys.Sort(Project.Natural);
+            List<string> play = null;
+            if (playScope == 2 && keys.Count > 1) play = keys;
+            else if (playScope == 1)
+            {
+                HashSet<string> picked = new HashSet<string>();
+                foreach (object o in list.SelectedItems) { SpriteItem si = o as SpriteItem; if (si == null) continue; foreach (KeyValuePair<string, List<SpriteItem>> g in groups) if (g.Value.Contains(si)) picked.Add(g.Key); }
+                if (picked.Count > 1) play = keys.FindAll(delegate(string k) { return picked.Contains(k); });
+            }
+            if (play != null)
+            {   // play across clips: each clip in turn (with its own FPS and ping-pong), then loop the whole sequence
+                animFrames = new List<SpriteItem>(); animFrameKeys = new List<string>(); animBase = new List<SpriteItem>();
+                foreach (string k in play)
+                {
+                    List<SpriteItem> g = groups[k]; animBase.AddRange(g);
+                    List<SpriteItem> seq = new List<SpriteItem>(g);
+                    if (P.S.PingPong && seq.Count > 2) for (int q = seq.Count - 2; q >= 1; q--) seq.Add(seq[q]);
+                    foreach (SpriteItem f in seq) { animFrames.Add(f); animFrameKeys.Add(k); }
+                }
+                if (animKey == null) animKey = play[0];
+            }
+            else
+            {
+                animFrames = frames == null ? null : new List<SpriteItem>(frames);
+                if (animFrames != null && P.S.PingPong && animFrames.Count > 2)
+                    for (int k = animFrames.Count - 2; k >= 1; k--) animFrames.Add(animFrames[k]);
+            }
             if (animFrames != null)
             {
                 int i = it != null ? animFrames.IndexOf(it) : -1;
@@ -1718,7 +1861,7 @@ namespace AnimSheet
         void BuildTimeline()
         {
             timeline.Children.Clear();
-            tlTitle.Text = ("Timeline" + (animKey != null ? " – " + animKey : "")).ToUpperInvariant();
+            tlTitle.Text = ("Timeline" + (animFrameKeys != null ? " – " + (playScope == 2 ? "all clips" : "selected clips") + " in turn" : animKey != null ? " – " + animKey : "")).ToUpperInvariant();
             if (animBase == null || animBase.Count == 0) return;
             int n = 0;
             foreach (SpriteItem f in animBase)
@@ -2071,10 +2214,16 @@ namespace AnimSheet
             }
         }
 
+        string CurKey()
+        {
+            if (animFrameKeys != null && animFrames != null && animIndex >= 0 && animIndex < animFrameKeys.Count) return animFrameKeys[animIndex];
+            return animKey;
+        }
+
         double ClipFps()
         {
-            ClipCfg c;
-            if (animKey != null && P.Clips.TryGetValue(animKey, out c) && c.Fps > 0) return c.Fps;
+            ClipCfg c; string k = CurKey();
+            if (k != null && P.Clips.TryGetValue(k, out c) && c.Fps > 0) return c.Fps;
             return Math.Max(1, P.S.AnimFps);
         }
 
@@ -2091,8 +2240,10 @@ namespace AnimSheet
             SpriteItem f = animFrames[animIndex];
             holdLeft = Math.Max(1, f.Hold);
             animView.Frames = animFrames; animView.Index = animIndex; animView.InvalidateVisual();
-            bool loop = animKey == null || P.Clip(animKey).Loop;
-            animInfo.Text = "Frame " + (animIndex + 1) + " / " + animFrames.Count + "  •  " + ClipFps() + " fps  •  " + (loop ? "Looping" : "Once") + (f.Hold > 1 ? "  •  hold " + f.Hold : "");
+            bool multi = animFrameKeys != null;
+            bool loop = multi || animKey == null || P.Clip(animKey).Loop;
+            animInfo.Text = (multi ? CurKey() + "  •  " : "") + "Frame " + (animIndex + 1) + " / " + animFrames.Count + "  •  " + ClipFps() + " fps  •  " + (multi ? "All in turn" : loop ? "Looping" : "Once") + (f.Hold > 1 ? "  •  hold " + f.Hold : "");
+            if (multi) UpdateAnimTimer();
             tlFrame.Text = "Frame " + (animIndex + 1) + " / " + animFrames.Count;
             if (tlFps != null && !tlFps.IsKeyboardFocusWithin) tlFps.Value = ClipFps();
             if (tlLoop != null) tlLoop.Foreground = loop ? (Brush)FindResource("Accent") : (Brush)FindResource("Dim");
@@ -2104,6 +2255,46 @@ namespace AnimSheet
                 b.BorderBrush = b.Tag == cur ? (Brush)FindResource("Accent") : Brushes.Transparent;
                 if (b.Tag == cur) b.BringIntoView();
             }
+        }
+
+        /// <summary>Large animation preview window (90% of the screen) that mirrors the small preview: same frames, playback, backdrop, onion skin and guides.</summary>
+        void BigPreview()
+        {
+            Rect wa = SystemParameters.WorkArea;
+            Window w = new Window(); w.Owner = this; w.Title = "Animation Preview — AnimSheet"; w.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            w.Width = wa.Width * 0.9; w.Height = wa.Height * 0.9; w.Background = (Brush)FindResource("Bg"); w.ShowInTaskbar = false;
+            DockPanel dp = new DockPanel(); dp.Margin = new Thickness(12);
+            DockPanel bar = new DockPanel(); bar.Margin = new Thickness(0, 8, 0, 0); DockPanel.SetDock(bar, Dock.Bottom);
+            StackPanel btns = new StackPanel(); btns.Orientation = Orientation.Horizontal; DockPanel.SetDock(btns, Dock.Right);
+            btns.Children.Add(U.Tool("\uE892", null, "First frame", delegate { animPlaying = false; UpdatePlay(); animIndex = 0; StepAnim(0); }));
+            btns.Children.Add(U.Tool("\uE76B", null, "Previous frame (Left)", delegate { animPlaying = false; UpdatePlay(); StepAnim(-1); }));
+            btns.Children.Add(U.Tool("\uE768", null, "Play / pause (Space)", delegate { animPlaying = !animPlaying; UpdatePlay(); }));
+            btns.Children.Add(U.Tool("\uE76C", null, "Next frame (Right)", delegate { animPlaying = false; UpdatePlay(); StepAnim(1); }));
+            btns.Children.Add(U.Tool("\uE73F", null, "Close (Esc)", delegate { w.Close(); }));
+            bar.Children.Add(btns);
+            TextBlock info = new TextBlock(); info.VerticalAlignment = VerticalAlignment.Center; info.SetResourceReference(TextBlock.ForegroundProperty, "Dim"); bar.Children.Add(info);
+            dp.Children.Add(bar);
+            AnimView big = new AnimView(); dp.Children.Add(big);
+            w.Content = dp;
+            DispatcherTimer sync = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
+            sync.Tick += delegate
+            {
+                if (big.Frames != animView.Frames || big.Index != animView.Index || big.Backdrop != animView.Backdrop || big.Onion != animView.Onion || big.Guides != animView.Guides || info.Text != animInfo.Text)
+                {
+                    big.S = animView.S; big.Frames = animView.Frames; big.Index = animView.Index; big.Backdrop = animView.Backdrop; big.Onion = animView.Onion; big.Guides = animView.Guides;
+                    big.InvalidateVisual(); info.Text = animInfo.Text;
+                }
+            };
+            w.KeyDown += delegate(object o, KeyEventArgs e)
+            {
+                if (e.Key == Key.Escape) w.Close();
+                else if (e.Key == Key.Space) { animPlaying = !animPlaying; UpdatePlay(); e.Handled = true; }
+                else if (e.Key == Key.Left) { animPlaying = false; UpdatePlay(); StepAnim(-1); }
+                else if (e.Key == Key.Right) { animPlaying = false; UpdatePlay(); StepAnim(1); }
+            };
+            big.MouseLeftButtonDown += delegate(object o, MouseButtonEventArgs e) { if (e.ClickCount == 2) w.Close(); };
+            w.Closed += delegate { sync.Stop(); };
+            sync.Start(); w.Show();
         }
 
         void UpdatePlay()
@@ -2185,6 +2376,11 @@ namespace AnimSheet
                     int pp = pv;
                     item("Pivot: " + Exporter.PivotNames[pp], delegate { foreach (SpriteItem sp in sel) sp.PivotMode = pp; LoadInspector(); Changed(false); });
                 }
+                item("Move up            Alt+↑", delegate { MoveSprites(sel, null, false, -1); });
+                item("Move down          Alt+↓", delegate { MoveSprites(sel, null, false, 1); });
+                item("Move to top", delegate { MoveSprites(sel, null, false, -2); });
+                item("Move to bottom", delegate { MoveSprites(sel, null, false, 2); });
+                m.Items.Add(new Separator());
                 item("Reset pivot and 9-slice", delegate { foreach (SpriteItem sp in sel) { sp.PivotMode = -1; sp.BL = sp.BB = sp.BR = sp.BT = 0; } LoadInspector(); Changed(false); });
                 item("Reset size", delegate { foreach (SpriteItem sp in sel) { sp.TargetW = sp.TargetH = 0; } Changed(false); });
                 item("Select whole animation", delegate
@@ -2233,6 +2429,11 @@ namespace AnimSheet
             else if (ctrl && e.Key == Key.N) { NewProject(); e.Handled = true; }
             else if (ctrl && e.Key == Key.P) { Publish(false); e.Handled = true; }
             else if (e.Key == Key.F1) { ShowGuide(); e.Handled = true; }
+            else if (e.Key == Key.System && (e.SystemKey == Key.Up || e.SystemKey == Key.Down) && !(Keyboard.FocusedElement is TextBox))
+            {
+                List<SpriteItem> sel = SelectedSprites();
+                if (sel.Count > 0) { MoveSprites(sel, null, false, e.SystemKey == Key.Up ? -1 : 1); e.Handled = true; }
+            }
             else if (!ctrl && !(Keyboard.FocusedElement is TextBox))
             {
                 if (e.Key == Key.Delete) { RemoveSelected(); e.Handled = true; }
